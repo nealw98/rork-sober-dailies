@@ -101,6 +101,13 @@ async function ensurePurchasesConfigured(): Promise<{ ok: true } | { ok: false; 
     Purchases.setLogLevel(__DEV__ ? LOG_LEVEL.DEBUG : LOG_LEVEL.WARN);
     Purchases.configure({ apiKey });
     purchasesConfigured = true;
+    // Apple Search Ads attribution: send the AdServices token to RevenueCat.
+    // iOS only; a failure is logged and never blocks setup.
+    if (Platform.OS === 'ios') {
+      Purchases.enableAdServicesAttributionTokenCollection().catch((err) => {
+        if (__DEV__) console.warn('[RevenueCat] AdServices attribution collection failed', err);
+      });
+    }
     return { ok: true };
   } catch (e: any) {
     return { ok: false, error: e?.message || 'Failed to configure RevenueCat.' };
