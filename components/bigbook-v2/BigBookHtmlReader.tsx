@@ -5,7 +5,7 @@
  * available as the Classic fallback while this path proves out range highlights.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, BackHandler, Modal, PixelRatio, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, BackHandler, Modal, PixelRatio, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
@@ -24,6 +24,15 @@ import { colors as lightColors, semanticColors, fontFamily, type Tokens } from '
 import { useTokens, useThemedStyles } from '@/hooks/useTokens';
 import { logEvent } from '@/lib/analytics';
 import { useReadingTime } from '@/hooks/useReadingTime';
+
+// iOS carries our Highlight inside Apple's own selection menu (Copy, Look Up,
+// Translate...) rather than drawing a toolbar of its own: a patched
+// react-native-webview inserts each menuItem into the system edit menu. Android
+// has no such menu to join -- setting menuItems there REPLACES the whole
+// selection bar -- so it keeps the in-page toolbar and an empty menuItems list.
+const USE_NATIVE_SELECTION_MENU = Platform.OS === 'ios';
+const NATIVE_MENU_ITEMS = [{ key: 'highlight', label: 'Highlight' }];
+const NO_MENU_ITEMS: { key: string; label: string }[] = [];
 
 const PAPER = '#FCFBF8';        // header/chrome
 const READING_BG = '#FFFFFF';   // the text reading surface
@@ -62,6 +71,13 @@ const READER_PALETTES: Record<'light' | 'dark', ReaderPalette> = {
 };
 const HINT_SEEN_KEY = 'bb_highlight_hint_seen';
 
+// A reading spot, good across a reflow: the paragraph under the viewport top
+// and how far into it (0–1 of its own height) we are. The host passes it
+// between reader instances — pane ⇄ full screen, and the fold's compact Modal
+// ⇄ the expanded pane — so changing presentation keeps your place instead of
+// dropping you at the top of the chapter.
+export type ReaderAnchor = { chapterId: string; paragraphId: string; offset: number };
+
 interface BigBookHtmlReaderProps {
   visible: boolean;
   initialChapterId: string;
@@ -79,14 +95,21 @@ interface BigBookHtmlReaderProps {
   // Embedded only: offered as an expand-to-full-screen control in the action
   // row (the wide layouts' "the pane is the content, expand takes it over").
   onExpand?: () => void;
+  // The spot to open at, when the host has one to hand over (the reader this
+  // one replaces, or hands back to). Read on mount, and adopted later if the
+  // host passes a newer one — that's the full-screen reader closing and
+  // returning its place to the pane behind it.
+  resumeAnchor?: ReaderAnchor | null;
+  // Reports the reading spot as it moves, so the host can hand it on.
+  onAnchorChange?: (anchor: ReaderAnchor | null) => void;
 }
 
 type WebMessage =
-  | { type: 'page'; pageNumber: number }
+  | { type: 'page'; pageNumber: number; pid?: string | null; offset?: number }
   | { type: 'selection'; paragraphId: string; startOffset: number; endOffset: number; text: string }
   | { type: 'selectionRanges'; text: string; ranges: Array<{ paragraphId: string; startOffset: number; endOffset: number }> }
   | { type: 'selectionAction'; action: 'highlight' | 'copy' | 'share'; text: string; ranges: Array<{ paragraphId: string; startOffset: number; endOffset: number }> }
-  | { type: 'highlightTap'; highlightId: string }
+  | { type: 'highlightAction'; action: 'delete' | 'note' | 'copy'; highlightId: string }
   | { type: 'unsupportedSelection'; reason: string };
 
 function escapeHtml(value: string): string {
@@ -171,9 +194,20 @@ function buildHtml(params: {
   scrollToPage?: number | null;
   scrollToParagraphId?: string | null;
   searchTerm?: string | null;
+  // Where the reader was reading when this document was last built — see
+  // ReaderAnchor. Takes precedence over the scrollTo* landings, which belong
+  // to the open that started the session, not to this rebuild.
+  resumeParagraphId?: string | null;
+  resumeOffset?: number | null;
+  // True where the system edit menu carries our actions (iOS), so the in-page
+  // toolbar stays hidden and the selection is read on demand instead.
+  nativeSelectionMenu: boolean;
   pal: ReaderPalette;
 }) {
   const pal = params.pal;
+  const resumeJs = params.resumeParagraphId
+    ? `window.__scrollToAnchor(${JSON.stringify(params.resumeParagraphId)}, ${params.resumeOffset ?? 0});`
+    : '';
   const body = params.paragraphs
     .map((paragraph, index) => {
       const prev = index > 0 ? params.paragraphs[index - 1] : null;
@@ -262,6 +296,13 @@ function buildHtml(params: {
     <button data-action="highlight" type="button"><span class="ic"><span class="hl-swatch"></span></span>Highlight</button>
     <button data-action="copy" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></span>Copy</button>
     <button data-action="share" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M8.5 6.5L12 3l3.5 3.5"/><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg></span>Share</button>
+  </div>
+  <!-- Tapping an existing highlight opens this bar (Kindle-style) instead of a
+       modal: Delete and Copy act at once, Note opens the entry box. -->
+  <div id="highlight-toolbar" class="selection-toolbar" aria-hidden="true">
+    <button data-hl-action="delete" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/><path d="M9 7V4h6v3"/></svg></span>Delete</button>
+    <button data-hl-action="note" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h9l5 5v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M14 4v5h5"/><path d="M8 13h8"/><path d="M8 17h5"/></svg></span>Note</button>
+    <button data-hl-action="copy" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></span>Copy</button>
   </div>
   ${body}
 <script>
@@ -383,8 +424,40 @@ function buildHtml(params: {
       if (paragraph.getBoundingClientRect().top <= window.innerHeight / 3) active = paragraph;
       else break;
     }
-    if (active) post({ type: 'page', pageNumber: Number(active.dataset.page) });
+    // The reading spot, as a paragraph + how far into it we are — the host
+    // hands this to the next reader (expand / fold) so the words under the
+    // viewport top stay there. Null at the very top, so a handoff from an
+    // unscrolled chapter opens at the chapter head (label and all) instead of
+    // under it.
+    var anchorPid = null;
+    var anchorOffset = 0;
+    if ((window.scrollY || window.pageYOffset || 0) > 2) {
+      for (const paragraph of paragraphs) {
+        const rect = paragraph.getBoundingClientRect();
+        if (rect.bottom > 0) {
+          anchorPid = paragraph.dataset.pid || null;
+          anchorOffset = rect.height > 0 ? Math.max(0, Math.min(1, -rect.top / rect.height)) : 0;
+          break;
+        }
+      }
+    }
+    if (active) post({ type: 'page', pageNumber: Number(active.dataset.page), pid: anchorPid, offset: anchorOffset });
   }
+
+  // Put a saved reading spot back: paragraph pid at the viewport top with
+  // frac of its own height already scrolled past. Height-relative, so the
+  // spot survives the reflow between the pane and the full screen.
+  window.__scrollToAnchor = function(pid, frac) {
+    if (!pid) return false;
+    var el = document.querySelector('[data-pid="' + pid + '"]');
+    if (!el) return false;
+    el.scrollIntoView({ block: 'start' });
+    if (frac) window.scrollBy(0, Math.round(frac * el.getBoundingClientRect().height));
+    currentPage();
+    return true;
+  };
+
+  const USE_NATIVE_MENU = ${params.nativeSelectionMenu ? 'true' : 'false'};
 
   function hideSelectionToolbar(clearSelection) {
     const toolbar = document.getElementById('selection-toolbar');
@@ -397,9 +470,9 @@ function buildHtml(params: {
     }
   }
 
-  function positionSelectionToolbar(range) {
-    const toolbar = document.getElementById('selection-toolbar');
-    const rect = range.getBoundingClientRect();
+  // Float a toolbar over a rect: above it when there is room, below otherwise,
+  // clamped to the viewport. Shared by the selection bar and the highlight bar.
+  function positionToolbar(toolbar, rect) {
     toolbar.classList.add('visible');
     toolbar.setAttribute('aria-hidden', 'false');
     const width = toolbar.offsetWidth || 230;
@@ -411,11 +484,23 @@ function buildHtml(params: {
     toolbar.style.top = top + 'px';
   }
 
-  function readSelection() {
+  function positionSelectionToolbar(range) {
+    positionToolbar(document.getElementById('selection-toolbar'), range.getBoundingClientRect());
+  }
+
+  function hideHighlightToolbar() {
+    const toolbar = document.getElementById('highlight-toolbar');
+    toolbar.classList.remove('visible');
+    toolbar.setAttribute('aria-hidden', 'true');
+    window.__activeHighlightId = null;
+  }
+  // Native closes the bar after Note, whose modal covers the page anyway.
+  window.__hideHighlightToolbar = hideHighlightToolbar;
+
+  function computeSelection() {
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-      hideSelectionToolbar(false);
-      return;
+      return null;
     }
     const range = selection.getRangeAt(0);
     const paragraphs = Array.from(document.querySelectorAll('.bb-paragraph'));
@@ -438,8 +523,7 @@ function buildHtml(params: {
     const startIndex = paragraphs.indexOf(startParagraph);
     const endIndex = paragraphs.indexOf(endParagraph);
     if (startIndex < 0 || endIndex < 0 || endIndex < startIndex) {
-      hideSelectionToolbar(false);
-      return;
+      return null;
     }
 
     function offsetInParagraph(paragraph, node, offset) {
@@ -482,17 +566,69 @@ function buildHtml(params: {
     }
 
     if (!text || ranges.length === 0) {
+      return null;
+    }
+    return { text, ranges, range };
+  }
+
+  // The in-page toolbar path (Android).
+  function readSelection() {
+    const found = computeSelection();
+    if (!found) {
       hideSelectionToolbar(false);
       return;
     }
-    window.__pendingSelection = { text, ranges };
-    positionSelectionToolbar(range);
+    window.__pendingSelection = { text: found.text, ranges: found.ranges };
+    if (USE_NATIVE_MENU) return;
+    positionSelectionToolbar(found.range);
   }
 
+  // Called from native when one of our items is picked out of the system edit
+  // menu. It reads the selection fresh rather than trusting __pendingSelection,
+  // which is only written once a selection has gone quiet -- the user can tap
+  // Highlight before that.
+  window.__nativeMenuAction = function(action) {
+    // __pendingSelection is the fallback in case iOS has already dropped the
+    // selection by the time this runs.
+    const found = computeSelection() || window.__pendingSelection;
+    if (!found || !found.ranges || found.ranges.length === 0) return;
+    post({ type: 'selectionAction', action: action, text: found.text, ranges: found.ranges });
+    const selection = window.getSelection();
+    selection && selection.removeAllRanges();
+    window.__pendingSelection = null;
+  };
+
   document.addEventListener('click', (event) => {
+    if (event.target.closest && event.target.closest('#highlight-toolbar')) return;
     const target = event.target.closest && event.target.closest('.bb-highlight');
-    if (target && target.dataset.highlightId) post({ type: 'highlightTap', highlightId: target.dataset.highlightId });
+    if (target && target.dataset.highlightId) {
+      window.__activeHighlightId = target.dataset.highlightId;
+      positionToolbar(document.getElementById('highlight-toolbar'), target.getBoundingClientRect());
+      return;
+    }
+    hideHighlightToolbar();
   });
+  // Scrolling leaves the bar stranded over the wrong words, so drop it.
+  window.addEventListener('scroll', () => { if (window.__activeHighlightId) hideHighlightToolbar(); }, { passive: true });
+
+  function runHighlightAction(event) {
+    event.preventDefault();
+    const button = event.target.closest && event.target.closest('button[data-hl-action]');
+    if (!button || !window.__activeHighlightId) return;
+    if (window.__hlActionInFlight) return;
+    window.__hlActionInFlight = true;
+    post({ type: 'highlightAction', action: button.dataset.hlAction, highlightId: window.__activeHighlightId });
+    // Note keeps the bar up behind its modal until native says otherwise; the
+    // other two finish here.
+    if (button.dataset.hlAction !== 'note') hideHighlightToolbar();
+    setTimeout(() => { window.__hlActionInFlight = false; }, 300);
+  }
+
+  const highlightToolbar = document.getElementById('highlight-toolbar');
+  highlightToolbar.addEventListener('touchstart', (event) => event.preventDefault());
+  highlightToolbar.addEventListener('mousedown', (event) => event.preventDefault());
+  highlightToolbar.addEventListener('touchend', runHighlightAction);
+  highlightToolbar.addEventListener('click', runHighlightAction);
   function runSelectionAction(event) {
     event.preventDefault();
     const button = event.target.closest && event.target.closest('button[data-action]');
@@ -576,8 +712,14 @@ function buildHtml(params: {
 
   applySearch(window.__searchTerm);
   window.__savedHighlights.forEach(applyHighlight);
+  // Resuming: land on the spot before the first paint, then again once layout
+  // settles below (the same call twice is idempotent), so handing a chapter
+  // between the pane and the full screen never flashes the chapter head.
+  ${resumeJs}
   setTimeout(() => {
-    ${params.scrollToParagraphId
+    ${params.resumeParagraphId
+      ? resumeJs
+      : params.scrollToParagraphId
       ? `var __p = document.querySelector('[data-pid="${escapeHtml(params.scrollToParagraphId)}"]'); if (__p) { __p.scrollIntoView({ block: 'center' }); var __hls = __p.querySelectorAll('.bb-highlight, .search-hit'); for (var __i=0;__i<__hls.length;__i++) __hls[__i].classList.add('bb-hl-pulse'); setTimeout(function(){ for (var __j=0;__j<__hls.length;__j++) __hls[__j].classList.remove('bb-hl-pulse'); }, 1500); } else { var __h = document.querySelector('.search-hit'); if (__h) __h.scrollIntoView({ block: 'center' }); }`
       : params.searchTerm
       ? `var __h = document.querySelector('.search-hit'); if (__h) { __h.scrollIntoView({ block: 'center' }); } else { var __pg = document.querySelector('[data-page="${params.scrollToPage ?? 0}"]'); if (__pg) __pg.scrollIntoView(); }`
@@ -591,7 +733,7 @@ function buildHtml(params: {
 </html>`;
 }
 
-export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scrollToParagraphId, searchTerm, onClose, embedded, onChapterChange, onExpand }: BigBookHtmlReaderProps) {
+export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scrollToParagraphId, searchTerm, onClose, embedded, onChapterChange, onExpand, resumeAnchor, onAnchorChange }: BigBookHtmlReaderProps) {
   useReadingTime('Big Book', { format: 'text' });
   const styles = useThemedStyles(makeStyles);
   const { c, colors, isDark, mode } = useTokens();
@@ -633,7 +775,27 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
   const useRoman = meta?.useRomanNumerals || false;
   const chapterNumber = meta?.chapterNumber;
 
+  // Where this reader is reading. Seeded by the host's hand-off so the
+  // document is BUILT at that spot, then kept current by the WebView's scroll
+  // reports — a rebuild (Aa, theme, highlight edit) lands on the same words.
+  // A ref, not state: the scroll reports must not re-render the reader.
+  const anchorRef = useRef<ReaderAnchor | null>(resumeAnchor ?? null);
+  const adoptedAnchorRef = useRef<ReaderAnchor | null>(resumeAnchor ?? null);
+
   useEffect(() => { loadChapter(initialChapterId); }, [initialChapterId, loadChapter]);
+
+  // The host handing back a newer spot than the one we mounted with: the
+  // full-screen reader closed and this pane has to catch up. Scroll the live
+  // document rather than rebuilding it, so nothing flashes.
+  useEffect(() => {
+    if (resumeAnchor === adoptedAnchorRef.current) return;
+    adoptedAnchorRef.current = resumeAnchor ?? null;
+    anchorRef.current = resumeAnchor ?? null;
+    if (!resumeAnchor || resumeAnchor.chapterId !== currentChapterId) return;
+    webViewRef.current?.injectJavaScript(
+      `window.__scrollToAnchor && window.__scrollToAnchor(${JSON.stringify(resumeAnchor.paragraphId)}, ${resumeAnchor.offset}); true;`
+    );
+  }, [resumeAnchor, currentChapterId]);
 
   // Let the host track which chapter is actually showing (Prev/Next moves it
   // without touching initialChapterId).
@@ -661,6 +823,11 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
   const displayTitle = (currentChapter?.title ?? '').replace(/^\d+\.\s*/, '');
   const html = useMemo(() => {
     if (!currentChapter) return `<html><body style="background:${pal.paper}"></body></html>`;
+    // Read (never subscribe to) the live anchor: a dependency on it would
+    // rebuild the document on every scroll tick. This is the one place the
+    // spot is needed — when a new document is built, for whatever reason.
+    const resume = anchorRef.current;
+    const resumeHere = resume && resume.chapterId === currentChapterId ? resume : null;
     return buildHtml({
       paragraphs: currentChapter.paragraphs,
       highlights: currentHighlights,
@@ -670,11 +837,14 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
       scrollToPage,
       scrollToParagraphId,
       searchTerm,
+      resumeParagraphId: resumeHere?.paragraphId,
+      resumeOffset: resumeHere?.offset,
+      nativeSelectionMenu: USE_NATIVE_SELECTION_MENU,
       pal,
     });
   // Typography changes are injected into the live document below. Keeping
   // them out of this dependency list prevents a source reload/scroll reset.
-  }, [currentChapter, useRoman, scrollToPage, scrollToParagraphId, searchTerm, pal]);
+  }, [currentChapter, currentChapterId, useRoman, scrollToPage, scrollToParagraphId, searchTerm, pal]);
 
   const webSource = useMemo(() => ({ html }), [html]);
 
@@ -730,6 +900,27 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
     return created;
   }, [addRangeHighlight, currentChapterId]);
 
+  // iOS only: Apple's selection menu fired one of our items. The key matches
+  // the in-page toolbar's data-action values, so both paths land on the same
+  // 'selectionAction' message.
+  const handleNativeMenuSelection = useCallback((event: { nativeEvent: { key: string } }) => {
+    const action = event.nativeEvent?.key;
+    if (!action) return;
+    webViewRef.current?.injectJavaScript(
+      `window.__nativeMenuAction && window.__nativeMenuAction(${JSON.stringify(action)}); true;`
+    );
+  }, []);
+
+  // Unwrap the spans in the live document rather than rebuilding the HTML — a
+  // rebuild remounts the WebView and drops the reader back to the top of the
+  // chapter. Mirrors how creation injects the new highlight.
+  const removeHighlightGroup = useCallback(async (ids: string[]) => {
+    await Promise.all(ids.map((id) => deleteHighlight(id)));
+    webViewRef.current?.injectJavaScript(
+      `window.__removeSavedHighlight && window.__removeSavedHighlight(${JSON.stringify(ids)}); true;`
+    );
+  }, [deleteHighlight]);
+
   const handleWebMessage = useCallback(async (event: WebViewMessageEvent) => {
     let message: WebMessage;
     try {
@@ -740,6 +931,14 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
 
     if (message.type === 'page') {
       if (Number.isFinite(message.pageNumber)) setCurrentPageNumber(message.pageNumber);
+      // Keep the reading spot current, and hand it up so a presentation
+      // change (expand, collapse, fold) can resume here.
+      const next: ReaderAnchor | null = message.pid && currentChapterId
+        ? { chapterId: currentChapterId, paragraphId: message.pid, offset: message.offset ?? 0 }
+        : null;
+      anchorRef.current = next;
+      adoptedAnchorRef.current = next;
+      onAnchorChange?.(next);
       return;
     }
 
@@ -748,11 +947,32 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
       return;
     }
 
-    if (message.type === 'highlightTap') {
+    // Kindle-style: tapping a highlight opens an in-page Delete / Note / Copy
+    // bar. Delete and Copy act straight away; only Note opens a modal.
+    if (message.type === 'highlightAction') {
       const highlight = highlights.find((item) => item.id === message.highlightId);
-      if (highlight) {
-        setEditingHighlight(highlight);
-        setShowHighlightEditMenu(true);
+      if (!highlight) return;
+      // A passage spanning paragraphs is stored as one highlight per paragraph,
+      // tied by groupId; every action works on the whole group.
+      const group = highlight.groupId
+        ? highlights.filter((item) => item.groupId === highlight.groupId)
+        : [highlight];
+      try {
+        if (message.action === 'note') {
+          setEditingHighlight(highlight);
+          setShowHighlightEditMenu(true);
+          return;
+        }
+        if (message.action === 'copy') {
+          await Clipboard.setStringAsync(group.map((item) => item.textSnapshot).join(' ').trim());
+          return;
+        }
+        if (message.action === 'delete') {
+          await removeHighlightGroup(group.map((item) => item.id));
+        }
+      } catch (error) {
+        console.error('[BigBookHtmlReader] highlight action', error);
+        Alert.alert('Highlight action failed', 'Please try again.');
       }
       return;
     }
@@ -800,7 +1020,15 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
         console.error('[BigBookHtmlReader] create grouped range highlight', error);
       }
     }
-  }, [createRangeHighlights, currentChapterId, highlights]);
+  }, [createRangeHighlights, currentChapterId, highlights, onAnchorChange, removeHighlightGroup]);
+
+  // The in-page bar stays up behind the note modal; closing the modal is what
+  // takes it down.
+  const closeNoteEditor = useCallback(() => {
+    setShowHighlightEditMenu(false);
+    setEditingHighlight(null);
+    webViewRef.current?.injectJavaScript('window.__hideHighlightToolbar && window.__hideHighlightToolbar(); true;');
+  }, []);
 
   const handleUpdateHighlightNote = async (note: string) => {
     if (!editingHighlight) return;
@@ -811,30 +1039,9 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
       } else {
         await updateHighlightNote(editingHighlight.id, note);
       }
-      setShowHighlightEditMenu(false);
-      setEditingHighlight(null);
+      closeNoteEditor();
     } catch (error) {
       console.error('[BigBookHtmlReader] update note', error);
-    }
-  };
-
-  const handleRemoveHighlight = async () => {
-    if (!editingHighlight) return;
-    try {
-      const removedIds = editingHighlight.groupId
-        ? highlights.filter((item) => item.groupId === editingHighlight.groupId).map((item) => item.id)
-        : [editingHighlight.id];
-      await Promise.all(removedIds.map((id) => deleteHighlight(id)));
-      // Unwrap the spans in the live document rather than rebuilding the HTML —
-      // a rebuild remounts the WebView and drops the reader back to the top of
-      // the chapter. Mirrors how creation injects the new highlight.
-      webViewRef.current?.injectJavaScript(
-        `window.__removeSavedHighlight && window.__removeSavedHighlight(${JSON.stringify(removedIds)}); true;`
-      );
-      setShowHighlightEditMenu(false);
-      setEditingHighlight(null);
-    } catch (error) {
-      console.error('[BigBookHtmlReader] remove highlight', error);
     }
   };
 
@@ -892,10 +1099,12 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
             onMessage={handleWebMessage}
             javaScriptEnabled
             allowsLinkPreview={false}
-            // Suppress the native iOS selection menu (Copy/Look Up/Translate) so
-            // only our custom Kindle-style toolbar shows. Empty = no native items.
-            menuItems={[]}
-            onCustomMenuSelection={() => {}}
+            // iOS: our Highlight rides inside Apple's selection menu (patched
+            // react-native-webview, patches/react-native-webview+14.0.1.patch).
+            // Android: an empty list clears the system selection bar, leaving
+            // the in-page toolbar on its own.
+            menuItems={USE_NATIVE_SELECTION_MENU ? NATIVE_MENU_ITEMS : NO_MENU_ITEMS}
+            onCustomMenuSelection={handleNativeMenuSelection}
           />
 
           {showHint && (
@@ -923,8 +1132,7 @@ export function BigBookHtmlReader({ visible, initialChapterId, scrollToPage, scr
             visible={showHighlightEditMenu}
             highlight={editingHighlight}
             onUpdateNote={handleUpdateHighlightNote}
-            onRemove={handleRemoveHighlight}
-            onClose={() => { setShowHighlightEditMenu(false); setEditingHighlight(null); }}
+            onClose={closeNoteEditor}
           />
           <ReadingSizeSheet
             visible={showDisplaySheet}

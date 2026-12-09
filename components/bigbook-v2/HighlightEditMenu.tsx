@@ -1,8 +1,9 @@
 /**
- * Highlight Edit Menu Modal
+ * Highlight Note Modal
  *
- * Modal for editing or removing existing highlights.
- * Shows when user taps a highlighted sentence outside of highlight mode.
+ * The note entry box for an existing highlight. Tapping a highlight opens an
+ * in-page Delete / Note / Copy bar (BigBookHtmlReader); only Note comes here,
+ * so this screen does nothing but write the note.
  */
 
 import React, { useState } from 'react';
@@ -17,7 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { KeyboardModalScope } from '@/components/KeyboardModalScope';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import { X, Trash2 } from 'lucide-react-native';
+import { X } from 'lucide-react-native';
 import { BigBookHighlight } from '@/types/bigbook-v2';
 import { adjustFontWeight } from '@/constants/fonts';
 import { type Tokens } from '@/constants/designTokens';
@@ -27,7 +28,6 @@ interface HighlightEditMenuProps {
   visible: boolean;
   highlight: BigBookHighlight | null;
   onUpdateNote: (note: string) => void;
-  onRemove: () => void;
   onClose: () => void;
 }
 
@@ -35,7 +35,6 @@ export function HighlightEditMenu({
   visible,
   highlight,
   onUpdateNote,
-  onRemove,
   onClose,
 }: HighlightEditMenuProps) {
   const styles = useThemedStyles(makeStyles);
@@ -48,14 +47,6 @@ export function HighlightEditMenu({
 
   const handleSaveNote = () => {
     onUpdateNote(noteText.trim());
-    onClose();
-  };
-
-  // No confirmation — re-highlighting the passage takes one gesture, so the
-  // alert cost more than the mistake did.
-  const handleRemove = () => {
-    onRemove();
-    onClose();
   };
 
   if (!highlight) return null;
@@ -75,7 +66,7 @@ export function HighlightEditMenu({
         <View style={styles.container}>
           {/* Header */}
           <View style={styles.header}>
-            <Text style={styles.headerTitle}>Edit Highlight</Text>
+            <Text style={styles.headerTitle}>{highlight.note ? 'Edit Note' : 'Add Note'}</Text>
             <TouchableOpacity onPress={onClose} style={styles.closeButton}>
               <X size={24} color={c.text} />
             </TouchableOpacity>
@@ -89,9 +80,6 @@ export function HighlightEditMenu({
 
           {/* Note Input */}
           <View style={styles.noteContainer}>
-            <Text style={styles.noteLabel}>
-              {highlight.note ? 'Edit Note (optional)' : 'Add Note (optional)'}
-            </Text>
             <TextInput
               style={styles.noteInput}
               value={noteText}
@@ -101,6 +89,7 @@ export function HighlightEditMenu({
               multiline
               numberOfLines={4}
               textAlignVertical="top"
+              autoFocus
             />
           </View>
 
@@ -110,11 +99,6 @@ export function HighlightEditMenu({
               <Text style={styles.saveButtonText}>
                 {highlight.note ? 'Update Note' : 'Save Note'}
               </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.removeButton} onPress={handleRemove}>
-              <Trash2 size={18} color={styles.removeButtonText.color} />
-              <Text style={styles.removeButtonText}>Remove Highlight</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -127,7 +111,6 @@ export function HighlightEditMenu({
 
 const makeStyles = (tk: Tokens) => {
   const { c, colors, isDark } = tk;
-  const destructive = isDark ? '#F87171' : '#EF4444';
   return StyleSheet.create({
   avoider: {
     flex: 1,
@@ -187,12 +170,6 @@ const makeStyles = (tk: Tokens) => {
   noteContainer: {
     marginBottom: 20,
   },
-  noteLabel: {
-    fontSize: 14,
-    fontWeight: adjustFontWeight('500'),
-    color: c.text,
-    marginBottom: 8,
-  },
   noteInput: {
     borderWidth: 1,
     borderColor: c.border,
@@ -217,22 +194,6 @@ const makeStyles = (tk: Tokens) => {
     fontSize: 16,
     fontWeight: adjustFontWeight('600'),
     color: '#FFFFFF',
-  },
-  removeButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 24,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: destructive,
-    gap: 8,
-  },
-  removeButtonText: {
-    fontSize: 14,
-    fontWeight: adjustFontWeight('600'),
-    color: destructive,
   },
   });
 };

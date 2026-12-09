@@ -8,11 +8,11 @@
  * unified bookmarks list can jump into either format at a specific page.
  */
 
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { View, Modal } from 'react-native';
 import PaneExpandButton from '@/components/layout/PaneExpandButton';
 import { BigBookContents } from './BigBookContents';
-import { BigBookHtmlReader } from './BigBookHtmlReader';
+import { BigBookHtmlReader, type ReaderAnchor } from './BigBookHtmlReader';
 import { BigBookHighlightsProvider } from '@/hooks/use-bigbook-highlights';
 import PdfReader from '@/components/PdfReader';
 import { BIGBOOK_PDFS } from '@/constants/bigbook-pdfs';
@@ -58,11 +58,23 @@ export function BigBookMain() {
   // touching chapterId) — keeps the Contents selection tint in step.
   const [liveChapterId, setLiveChapterId] = useState<string | null>(null);
 
+  // The reading spot, held between reader instances: the pane's Expand hands
+  // it to the full-screen reader, closing hands it back, and a fold hands it
+  // between the pane and the compact Modal. Without it every one of those
+  // dropped the reader at the top of the chapter (Neal, 2026-12-08). A ref,
+  // not state — it moves with every scroll tick and must not re-render the
+  // readers; the readers read it as they mount or as a render hands over.
+  const anchorRef = useRef<ReaderAnchor | null>(null);
+  const handleAnchorChange = useCallback((anchor: ReaderAnchor | null) => { anchorRef.current = anchor; }, []);
+
   // text entry → open the in-app reader, optionally scrolled to a page and
   // highlighting a search term. A search-result tap also passes the matched
   // paragraph so the reader centers the term itself, not just the page top.
   const openText = (id: string, page?: number, term?: string, paragraphId?: string) => {
     logEvent('literature_opened', { book: 'Big Book', format: 'text', section: id });
+    // An explicit open lands where it says (top, page, search hit) — it isn't
+    // a hand-off, so drop any spot held from the last reading.
+    anchorRef.current = null;
     setPanePdf(null); // the pane goes back to the text reader
     setChapterId(id);
     setLiveChapterId(id);
@@ -75,6 +87,7 @@ export function BigBookMain() {
   // highlight nav → open the reader at the highlight's chapter and scroll
   // to its paragraph.
   const openTextAtParagraph = (id: string, paragraphId: string) => {
+    anchorRef.current = null;
     setPanePdf(null);
     setChapterId(id);
     setLiveChapterId(id);
@@ -153,6 +166,10 @@ export function BigBookMain() {
                   onClose={handleCloseReader}
                   onChapterChange={setLiveChapterId}
                   onExpand={() => setFullReader(true)}
+                  resumeAnchor={anchorRef.current}
+                  // While the full-screen reader is up, the pane is behind it
+                  // and its spot is stale — only the reader being read reports.
+                  onAnchorChange={fullReader ? undefined : handleAnchorChange}
                 />
               )
             }
@@ -169,6 +186,8 @@ export function BigBookMain() {
             initialChapterId={liveChapterId ?? paneChapterId}
             onClose={() => setFullReader(false)}
             onChapterChange={setLiveChapterId}
+            resumeAnchor={anchorRef.current}
+            onAnchorChange={handleAnchorChange}
           />
         )}
 
@@ -183,6 +202,8 @@ export function BigBookMain() {
             searchTerm={searchTerm}
             onClose={handleCloseReader}
             onChapterChange={setLiveChapterId}
+            resumeAnchor={anchorRef.current}
+            onAnchorChange={handleAnchorChange}
           />
         )}
 

@@ -1,0 +1,100 @@
+diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.m b/node_modules/react-native-webview/apple/RNCWebViewImpl.m
+index 3890426..ad2c0e3 100644
+--- a/node_modules/react-native-webview/apple/RNCWebViewImpl.m
++++ b/node_modules/react-native-webview/apple/RNCWebViewImpl.m
+@@ -87,19 +87,43 @@
+       }
+   }
+ 
+-  if (!self.menuItems) {
+-      return [super canPerformAction:action withSender:sender];
+-  }
+-
+-  return NO;
++  // PATCHED (Sober Dailies): menuItems ADD to the system edit menu instead of
++  // replacing it. Upstream answers NO to every standard action here so that
++  // only its own parallel menu shows. That no longer holds: iOS builds menu
++  // entries this call never sees (Writing Tools and friends on Apple
++  // Intelligence devices), decides the menu is worth presenting, and brings
++  // Copy / Look Up / Translate back with them -- leaving the app with two
++  // menus stacked on the selection. So we keep Apple's menu and put our own
++  // items inside it; see buildMenuWithBuilder: below.
++  return [super canPerformAction:action withSender:sender];
+ }
+ - (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder API_AVAILABLE(ios(13.0))  {
++    [super buildMenuWithBuilder:builder];
++    // PATCHED (Sober Dailies): put each menuItem into the system edit menu,
++    // ahead of Copy / Look Up / Translate, rather than presenting a separate
++    // menu of our own. Tapping one sends _CUSTOM_SELECTOR_<key> up the
++    // responder chain, where RNCWebViewImpl claims it and forwards it to
++    // tappedMenuItem: -> onCustomMenuSelection, exactly as before.
+     if (@available(iOS 16.0, *)) {
+-      if(self.menuItems){
+-        [builder removeMenuForIdentifier:UIMenuLookup];
++      if (self.menuItems.count > 0 && builder.system == UIMenuSystem.contextSystem) {
++        NSMutableArray<UIMenuElement *> *commands = [NSMutableArray arrayWithCapacity:self.menuItems.count];
++        for (NSDictionary *menuItem in self.menuItems) {
++          NSString *menuItemLabel = [RCTConvert NSString:menuItem[@"label"]];
++          NSString *menuItemKey = [RCTConvert NSString:menuItem[@"key"]];
++          NSString *sel = [NSString stringWithFormat:@"%@%@", CUSTOM_SELECTOR, menuItemKey];
++          [commands addObject:[UICommand commandWithTitle:menuItemLabel
++                                                    image:nil
++                                                   action:NSSelectorFromString(sel)
++                                             propertyList:nil]];
++        }
++        UIMenu *menu = [UIMenu menuWithTitle:@""
++                                       image:nil
++                                  identifier:@"com.reactnativecommunity.webview.menuItems"
++                                     options:UIMenuOptionsDisplayInline
++                                    children:commands];
++        [builder insertChildMenu:menu atStartOfMenuForIdentifier:UIMenuRoot];
+       }
+     }
+-    [super buildMenuWithBuilder:builder];
+ }
+ #else // TARGET_OS_OSX
+ - (void)scrollWheel:(NSEvent *)theEvent {
+@@ -256,38 +280,13 @@
+ }
+ 
+ // Listener for long presses
++// PATCHED (Sober Dailies): upstream presents a second, parallel edit menu here
++// holding only the custom menuItems. Those items now ride in the system edit
++// menu (see RNCWKWebView buildMenuWithBuilder:), so presenting anything here
++// would stack two menus on the same selection. The gesture recognizer is left
++// installed so its delegate still runs alongside WebKit's own gestures.
+ - (void)startLongPress:(UILongPressGestureRecognizer *)pressSender
+ {
+-    if (pressSender.state != UIGestureRecognizerStateEnded || !self.menuItems) {
+-        return;
+-    }
+-    if (@available(iOS 16.0, *)) {
+-      CGPoint location = [pressSender locationInView:self];
+-      UIEditMenuConfiguration *config = [UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:location];
+-      [_editMenuInteraction presentEditMenuWithConfiguration:config];
+-    } else {
+-      // When a long press ends, bring up our custom UIMenu if defined
+-      if (self.menuItems.count == 0) {
+-        UIMenuController *menuController = [UIMenuController sharedMenuController];
+-        menuController.menuItems = nil;
+-        [menuController showMenuFromView:self rect:self.bounds];
+-        return;
+-      }
+-
+-      UIMenuController *menuController = [UIMenuController sharedMenuController];
+-      NSMutableArray *menuControllerItems = [NSMutableArray arrayWithCapacity:self.menuItems.count];
+-
+-      for(NSDictionary *menuItem in self.menuItems) {
+-        NSString *menuItemLabel = [RCTConvert NSString:menuItem[@"label"]];
+-        NSString *menuItemKey = [RCTConvert NSString:menuItem[@"key"]];
+-        NSString *sel = [NSString stringWithFormat:@"%@%@", CUSTOM_SELECTOR, menuItemKey];
+-        UIMenuItem *item = [[UIMenuItem alloc] initWithTitle: menuItemLabel
+-                                                      action: NSSelectorFromString(sel)];
+-        [menuControllerItems addObject: item];
+-      }
+-      menuController.menuItems = menuControllerItems;
+-      [menuController showMenuFromView:self rect:self.bounds];
+-    }
+ }
+ 
+ - (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)interaction menuForConfiguration:(UIEditMenuConfiguration *)configuration suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0))
