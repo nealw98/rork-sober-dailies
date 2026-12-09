@@ -283,9 +283,10 @@ function buildHtml(params: {
   /* Tapping a highlight opens the Delete/Note/Copy bar; this is the matching
      selected state, so it is obvious which passage the bar acts on. Neal,
      2026-12-09: an underline, not a box or a change of fill — the highlight
-     stays itself and the rule marks it. Applied to every span of a passage
-     that spans paragraphs. */
-  .bb-highlight.bb-hl-active { box-shadow: inset 0 -2px 0 ${pal.colorScheme === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(26,32,44,0.80)'}; }
+     stays itself and the rule marks it. The rule is a deeper shade of the
+     highlight, never ink: black would read as part of the type. Applied to
+     every span of a passage that spans paragraphs. */
+  .bb-highlight.bb-hl-active { box-shadow: inset 0 -2px 0 ${pal.colorScheme === 'dark' ? `rgba(${HL_ORANGE},1)` : 'rgba(214,158,0,0.95)'}; }
   .bb-hl-pulse { animation: bbpulse 1.5s ease-out; border-radius: 3px; }
   @keyframes bbpulse { 0%, 22% { box-shadow: 0 0 0 3px ${pal.colorScheme === 'dark' ? `rgba(${HL_ORANGE},0.65)` : 'rgba(214,158,0,0.55)'}; } 100% { box-shadow: 0 0 0 0 ${pal.colorScheme === 'dark' ? `rgba(${HL_ORANGE},0)` : 'rgba(214,158,0,0)'}; } }
   .search-hit { background: ${pal.searchHit}; color: inherit; border-radius: 3px; }
