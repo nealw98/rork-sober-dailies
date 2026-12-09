@@ -31,7 +31,10 @@ import { useReadingTime } from '@/hooks/useReadingTime';
 // has no such menu to join -- setting menuItems there REPLACES the whole
 // selection bar -- so it keeps the in-page toolbar and an empty menuItems list.
 const USE_NATIVE_SELECTION_MENU = Platform.OS === 'ios';
-const NATIVE_MENU_ITEMS = [{ key: 'highlight', label: 'Highlight' }];
+// The label is the whole visible item in Apple's edit menu. A coloured dot reads
+// far faster than the word among Apple's own monochrome items. The key, not the
+// label, builds the native selector, so this is safe to change over the air.
+const NATIVE_MENU_ITEMS = [{ key: 'highlight', label: '\u{1F7E1}' }];
 const NO_MENU_ITEMS: { key: string; label: string }[] = [];
 
 const PAPER = '#FCFBF8';        // header/chrome
