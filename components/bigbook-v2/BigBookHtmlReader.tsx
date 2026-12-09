@@ -280,6 +280,12 @@ function buildHtml(params: {
   .page-marker span { flex: 1; height: 1px; background: ${pal.divider}; }
   .page-marker strong { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: ${pal.muted}; font-size: 10.5px; letter-spacing: 1.5px; }
   .bb-highlight { background: ${pal.hlFill}; color: inherit; border-radius: 3px; padding: 0 1px; ${pal.colorScheme === 'dark' ? `box-shadow: inset 0 -2px 0 rgba(${HL_ORANGE},0.90);` : ''} }
+  /* Tapping a highlight opens the Delete/Note/Copy bar; this is the matching
+     selected state, so it is obvious which passage the bar acts on. Neal,
+     2026-12-09: an underline, not a box or a change of fill — the highlight
+     stays itself and the rule marks it. Applied to every span of a passage
+     that spans paragraphs. */
+  .bb-highlight.bb-hl-active { box-shadow: inset 0 -2px 0 ${pal.colorScheme === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(26,32,44,0.80)'}; }
   .bb-hl-pulse { animation: bbpulse 1.5s ease-out; border-radius: 3px; }
   @keyframes bbpulse { 0%, 22% { box-shadow: 0 0 0 3px ${pal.colorScheme === 'dark' ? `rgba(${HL_ORANGE},0.65)` : 'rgba(214,158,0,0.55)'}; } 100% { box-shadow: 0 0 0 0 ${pal.colorScheme === 'dark' ? `rgba(${HL_ORANGE},0)` : 'rgba(214,158,0,0)'}; } }
   .search-hit { background: ${pal.searchHit}; color: inherit; border-radius: 3px; }
@@ -491,11 +497,26 @@ function buildHtml(params: {
     positionToolbar(document.getElementById('selection-toolbar'), range.getBoundingClientRect());
   }
 
+  // Mark the tapped passage as selected. A passage spanning paragraphs is
+  // stored as one highlight per paragraph tied by groupId, and the bar acts on
+  // the whole group, so light up every span of it.
+  function markActiveHighlight(span) {
+    const previous = document.querySelectorAll('.bb-highlight.bb-hl-active');
+    for (let i = 0; i < previous.length; i += 1) previous[i].classList.remove('bb-hl-active');
+    if (!span) return;
+    const selector = span.dataset.groupId
+      ? '.bb-highlight[data-group-id="' + span.dataset.groupId + '"]'
+      : '.bb-highlight[data-highlight-id="' + span.dataset.highlightId + '"]';
+    const spans = document.querySelectorAll(selector);
+    for (let i = 0; i < spans.length; i += 1) spans[i].classList.add('bb-hl-active');
+  }
+
   function hideHighlightToolbar() {
     const toolbar = document.getElementById('highlight-toolbar');
     toolbar.classList.remove('visible');
     toolbar.setAttribute('aria-hidden', 'true');
     window.__activeHighlightId = null;
+    markActiveHighlight(null);
   }
   // Native closes the bar after Note, whose modal covers the page anyway.
   window.__hideHighlightToolbar = hideHighlightToolbar;
@@ -606,6 +627,7 @@ function buildHtml(params: {
     const target = event.target.closest && event.target.closest('.bb-highlight');
     if (target && target.dataset.highlightId) {
       window.__activeHighlightId = target.dataset.highlightId;
+      markActiveHighlight(target);
       positionToolbar(document.getElementById('highlight-toolbar'), target.getBoundingClientRect());
       return;
     }
