@@ -8,13 +8,14 @@ import {
   Alert,
   Linking,
   Dimensions,
+  AppState,
 } from 'react-native';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter, type Href } from 'expo-router';
+import { useRouter, useFocusEffect, type Href } from 'expo-router';
 import { Check, Minus, GripVertical, Pencil } from 'lucide-react-native';
 import { useSobriety } from '@/hooks/useSobrietyStore';
 import { calculateMilestone, replaySobrietyMilestone } from '@/hooks/useSobrietyBirthday';
@@ -407,9 +408,32 @@ export default function TodayScreen() {
     setTip(null);
   };
 
+  // Fetched once per day. If that fetch failed (the placeholder comes back
+  // flagged isFallback), try again whenever the app returns to the foreground,
+  // so Today never sits on the placeholder while the reader shows the real day.
+  const reflectionRef = useRef<Reflection | null>(null);
+  reflectionRef.current = reflection;
+  const loadReflection = useCallback((retry = false) => {
+    getTodaysReflection()
+      .then((r) => {
+        // A retry never replaces a real reading with the placeholder.
+        if (retry && r.isFallback && reflectionRef.current && !reflectionRef.current.isFallback) return;
+        setReflection(r);
+      })
+      .catch((e) => console.error('[today] reflection', e));
+  }, []);
   useEffect(() => {
-    getTodaysReflection().then(setReflection).catch((e) => console.error('[today] reflection', e));
-  }, [dailies.dayKey]);
+    loadReflection();
+  }, [dailies.dayKey, loadReflection]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active' && reflectionRef.current?.isFallback) loadReflection(true);
+    });
+    return () => sub.remove();
+  }, [loadReflection]);
+  useFocusEffect(useCallback(() => {
+    if (reflectionRef.current?.isFallback) loadReflection(true);
+  }, [loadReflection]));
 
   // Review trigger: the "I finished my program today" moment. Fire once when the
   // last daily is checked off (resets if they uncheck, or on a new day). Gated

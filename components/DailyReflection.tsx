@@ -124,7 +124,12 @@ export default function DailyReflection({ jumpToDate = null, onJumpApplied }: Da
   const fetchReflection = useCallback((d: Date) => {
     const k = dateKey(d);
     let p = cacheRef.current.get(k);
-    if (!p) { p = getReflectionForDate(d); cacheRef.current.set(k, p); }
+    if (!p) {
+      p = getReflectionForDate(d);
+      cacheRef.current.set(k, p);
+      // Don't keep the placeholder: the next visit to this page refetches.
+      p.then((r) => { if (r.isFallback) cacheRef.current.delete(k); }).catch(() => cacheRef.current.delete(k));
+    }
     return p;
   }, []);
 

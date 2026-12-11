@@ -6,6 +6,9 @@ export interface Reflection {
   reflection: string;
   thought: string;
   homeQuote?: string; // Optional curated quote for the home page card
+  // True when the fetch failed and this is the generic placeholder, not the
+  // day's reading. Callers retry instead of keeping it.
+  isFallback?: boolean;
 }
 
 export interface ChatMessage {

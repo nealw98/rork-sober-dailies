@@ -4,6 +4,7 @@ import * as SplashScreen from "expo-splash-screen";
 import React, { useEffect, useCallback, useState } from "react";
 import { Text, StyleSheet, TouchableOpacity, Platform, View, StatusBar } from 'react-native';
 import { ChevronLeft } from "lucide-react-native";
+import { warmReflectionCache } from "@/constants/reflections";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { HamburgerMenuProvider } from "@/hooks/useHamburgerMenu";
@@ -407,6 +408,10 @@ export default function RootLayout() {
     }, 5000); // Last resort failsafe
     return () => clearTimeout(timer);
   }, []);
+
+  // Keep the year of Daily Reflections on the device (download if missing or
+  // a week old), so Today never waits on, or fails, a network fetch.
+  React.useEffect(() => { warmReflectionCache(); }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
